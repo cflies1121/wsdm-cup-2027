@@ -47,11 +47,22 @@ jobs:
           printf 'FROM wsdm-kemdock1789:base\nRUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('"'"'BAAI/bge-small-en-v1.5'"'"')"\n' > build/Dockerfile.bake
           docker build --platform linux/amd64 -f build/Dockerfile.bake -t wsdm-kemdock1789:latest build
 
-      - name: Save image tar
+      - name: Export image tar (OCI layout, gzip layers)
         working-directory: apps/wsdm-cup
         run: |
-          docker save wsdm-kemdock1789:latest -o build/algorithm-image.tar
+          docker buildx build --platform linux/amd64 \
+          --output type=oci,dest=build/algorithm-image.tar,compression=gzip,force-compression=true \
+          -f build/Dockerfile.bake build
           ls -lh build/algorithm-image.tar
+          python3 - <<'PYEOF'
+          import tarfile, json
+          with tarfile.open('build/algorithm-image.tar') as tf:
+              idx = json.load(tf.extractfile('index.json'))
+          man_digest = idx['manifests'][0]['digest'].split(':')[1]
+          man = json.load(tf.extractfile('blobs/sha256/' + man_digest))
+          for layer in man.get('layers', []):
+              print('layer mediaType:', layer.get('mediaType'), layer.get('digest'))
+                    PYEOF
           df -h /
 
       - name: Build submission zip and validate it
