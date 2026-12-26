@@ -23,7 +23,7 @@ jobs:
       - name: Build algorithm image (starter-kit Dockerfile)
         run: docker build --platform linux/amd64 -f pkg/docker/Dockerfile.algorithm -t my-algorithm:cpu pkg
       - name: Smoke test the shipped interface inside the image
-        run: docker run --rm -v "$PWD/pkg:/work" -w /work my-algorithm:cpu python smoke_test.py
+        run: docker run --rm --user root -v "$PWD/pkg:/work" -w /work my-algorithm:cpu python smoke_test.py
       - name: Export image (docker save) and assemble submission.zip
         run: |
           rm -rf stage && mkdir -p stage
