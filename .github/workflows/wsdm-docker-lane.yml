@@ -1,98 +1,47 @@
 name: WSDM Docker Lane
-
+# v2 (2026-12-25): build the OFFICIAL starter-kit package layout —
+# starter Dockerfile, docker save export, official preflight.py gate.
+# The organizers' preflight (served by the submission portal) is the
+# submission gate; it prints the JSON the portal requires.
 on:
   workflow_dispatch:
-
 jobs:
-  build-eval-validate:
+  build-preflight:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 120
     steps:
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Check out repo
-        uses: actions/checkout@v4
-
-      - name: Unpack WSDM sources (public-lane layout)
+          df -h
+      - uses: actions/checkout@v4
+      - name: Unpack WSDM sources
         run: |
-          if [ -f wsdm-cup-src.zip ]; then
-            mkdir -p apps/wsdm-cup
-            unzip -o wsdm-cup-src.zip -d apps/wsdm-cup
-          fi
-          ls apps/wsdm-cup | head
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Preflight (headless suites)
-        working-directory: apps/wsdm-cup
-        run: python3 preflight.py
-
-      - name: Build skeleton package tree
-        working-directory: apps/wsdm-cup
-        run: python3 -c "from submission_skeleton import build_skeleton; build_skeleton('build/skeleton')"
-
-      - name: Build algorithm image (linux/amd64)
-        working-directory: apps/wsdm-cup
-        run: docker build --platform linux/amd64 -f build/skeleton/docker/Dockerfile.algorithm -t wsdm-kemdock1789:base build/skeleton
-
-      - name: Bake BGE model into the image (offline at run time)
-        working-directory: apps/wsdm-cup
+          mkdir -p pkg
+          if [ -f wsdm-cup-src.zip ]; then unzip -o wsdm-cup-src.zip -d pkg; fi
+          find pkg -type f | sort
+      - name: Build algorithm image (starter-kit Dockerfile)
+        run: docker build --platform linux/amd64 -f pkg/docker/Dockerfile.algorithm -t my-algorithm:cpu pkg
+      - name: Smoke test the shipped interface inside the image
+        run: docker run --rm -v "$PWD/pkg:/work" -w /work my-algorithm:cpu python smoke_test.py
+      - name: Export image (docker save) and assemble submission.zip
         run: |
-          printf 'FROM wsdm-kemdock1789:base\nRUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('"'"'BAAI/bge-small-en-v1.5'"'"')"\n' > build/Dockerfile.bake
-          docker build --platform linux/amd64 -f build/Dockerfile.bake -t wsdm-kemdock1789:latest build
-
-      - name: Export image tar (OCI layout, gzip layers)
-        working-directory: apps/wsdm-cup
+          rm -rf stage && mkdir -p stage
+          docker save my-algorithm:cpu -o stage/algorithm-image.tar
+          cp -r pkg/algorithms pkg/docker stage/
+          cp pkg/.dockerignore pkg/README.md stage/
+          cd stage && zip -r ../submission.zip algorithm-image.tar algorithms docker .dockerignore README.md
+          cd .. && unzip -l submission.zip | head -30
+      - name: Run the OFFICIAL preflight.py (the portal's own checker)
         run: |
-          docker buildx build --platform linux/amd64 \
-          --output type=oci,dest=build/algorithm-image.tar,compression=gzip,force-compression=true \
-          -f build/Dockerfile.bake build
-          ls -lh build/algorithm-image.tar
-          python3 -c "import tarfile,json; tf=tarfile.open('build/algorithm-image.tar'); idx=json.load(tf.extractfile('index.json')); man=json.load(tf.extractfile('blobs/sha256/'+idx['manifests'][0]['digest'].split(':')[1])); [print('layer mediaType:', l.get('mediaType'), l.get('digest')) for l in man.get('layers',[])]"
-          df -h /
-
-      - name: Build submission zip and validate it
-        working-directory: apps/wsdm-cup
-        run: |
-          python3 -c "from submission_skeleton import build_zip; print(build_zip('build/skeleton', 'build/algorithm-image.tar', 'build/submission.zip'))"
-          python3 -c "from package_validator import validate_zip; import json,sys; v=validate_zip('build/submission.zip'); print(json.dumps(v, indent=2)); sys.exit(0 if v.get('ok') else 1)"
-
-      - name: Real-BGE dev evaluation inside the image
-        working-directory: apps/wsdm-cup
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          mkdir -p build/eval-out
-          docker run --rm -e HF_TOKEN \
-            -v "$PWD:/work" -v "$PWD/build/eval-out:/out" \
-            -w /work wsdm-kemdock1789:latest \
-            python /work/ci_dev_eval.py --out /out
-          cat build/eval-out/eval-result.json
-
-      - name: Floor gate verdict
-        if: always()
-        working-directory: apps/wsdm-cup
-        run: |
-          if [ -f build/eval-out/eval-result.json ]; then
-            python3 dev_eval_report.py build/eval-out/eval-result.json || true
-          else
-            echo "no eval result produced"
-          fi
-
-      - name: Upload artifacts
-        if: always()
+          curl -sL https://wsdm2027-submission-portal.wsdm2027-cup.workers.dev/preflight.py -o preflight.py
+          python3 preflight.py submission.zip --image my-algorithm:cpu | tee preflight-output.json
+          grep -q '"status": "success"' preflight-output.json
+      - name: Upload submission artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: wsdm-docker-lane
+          name: wsdm-submission-v2
           path: |
-            apps/wsdm-cup/build/algorithm-image.tar
-            apps/wsdm-cup/build/submission.zip
-            apps/wsdm-cup/build/eval-out/
+            submission.zip
+            preflight-output.json
           retention-days: 7
-          if-no-files-found: warn
